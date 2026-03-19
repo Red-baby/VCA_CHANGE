@@ -29,6 +29,25 @@
 	- `avgV` Average V chroma component of the frame
 	- `energyV` Average V chroma texture of the frame
 
+- `--gop16-feature-csv <filename or directory>`
+
+	Write a frame-level feature table tailored to a fixed hierarchical GOP-16 structure
+	(`bbbbbbbbbbbbbbbp`) with an intra period set by `--intra-period` (default `125`).
+	The exported table contains:
+
+	- current-frame spatial features from VCA (`L`, `E`, optional chroma, entropy, edge density)
+	- fixed reference metadata (`frame_type`, `temporal_layer`, `ref0_poc`, `ref1_poc`)
+	- distances to the fixed references
+	- reference-frame features for `ref0` and `ref1`
+	- frame-level deltas to each reference
+	- `h_ref0`, `h_ref1`, and `h_ref01`, where each `h_*` is computed from the mean absolute
+	  difference of per-block luma energy values using the fixed GOP-16 reference relation
+
+	Incomplete tail mini-GOPs shorter than 16 frames are skipped automatically.
+	If an existing directory is passed instead of a file path, VCA writes the feature log
+	as `<input_stem>.log` inside that directory so it can be matched easily with encoder
+	logs of the same sequence.
+
 - `--shot-csv < filename>`
 
 	Write the shot id, the first POC of every shot to a Comma Separated Values log file. Creates the file if it doesn't already exist.
@@ -124,5 +143,19 @@
 	Maximum threshold of epsilon for shot detection.
 
 - `--max-sadthresh <double>`
- 
+  
 	Maximum threshold of h for shot detection.
+
+- `--intra-period <integer>`
+
+	Intra period used by `--gop16-feature-csv`. Default: `125`.
+
+## Dataset Assembly
+
+The repository also contains a helper script at `scripts/build_rc_dataset.py` which merges:
+
+- VCA GOP16 feature logs written by `--gop16-feature-csv`
+- encoder RC logs parsed from the final `pass2` section
+
+The script matches files by sequence stem and joins rows by `poc` / RC timestamp so the output
+can be used directly as a training dataset for models such as Random Forest.

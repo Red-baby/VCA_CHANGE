@@ -39,6 +39,8 @@ static const struct option long_options[] = {{"help", no_argument, NULL, 'h'},
                                              {"skip", required_argument, NULL, 0},
                                              {"frames", required_argument, NULL, 'f'},
                                              {"complexity-csv", required_argument, NULL, 0},
+                                             {"gop16-feature-csv", required_argument, NULL, 0},
+                                             {"intra-period", required_argument, NULL, 0},
                                              {"segment-size", required_argument, NULL, 0},
                                              {"segment-feature-csv", required_argument, NULL, 0},
                                              {"shot-csv", required_argument, NULL, 0},
@@ -83,8 +85,13 @@ static void showHelp()
             "2xfps)");
     printf("\nOutput Options:\n");
     printf("   --complexity-csv <filename>   Comma separated complexity log file\n");
+    printf("   --gop16-feature-csv <filename|dir> Write GOP16 fixed-reference frame features for\n");
+    printf("                                 I/P/B model training. Tail mini-GOPs shorter than\n");
+    printf("                                 16 frames are ignored.\n");
+    printf("                                 If an existing directory is provided, the output file\n");
+    printf("                                 is named <input_stem>.log inside that directory.\n");
     printf("   --segment-feature-csv <filename> Comma separated segment based complexity log "
-            "file\n");
+             "file\n");
     printf("   --shot-csv <filename>         Comma separated shot detection log file.\n");
     printf("                                 Specify a filename to enable shot-detection.\n");
     printf("   --yuview-stats <filename>     Write the per block results (energy, sad) to a stats "
@@ -98,6 +105,8 @@ static void showHelp()
     printf("   --max-epsthresh <float>       Maximum threshold of epsilon in shot detection\n");
     printf("   --min-epsthresh <float>       Minimum threshold of epsilon in shot detection\n");
     printf("   --min-sadthresh <float>       Minimum threshold of h in shot detection\n");
+    printf("   --intra-period <integer>      Intra period used by --gop16-feature-csv.\n");
+    printf("                                 Default: 125.\n");
     printf("   --block-size <integer>        Block size for DCT transform. Must be 8, 16 or 32 "
            "(Default).\n");
     printf("   --threads <integer>           Nr of threads to use. (Default: 0 (autodetect))\n");

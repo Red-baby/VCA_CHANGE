@@ -22,12 +22,14 @@
 
 #include <common/input/Y4MInput.h>
 #include <common/input/YUVInput.h>
+#include <common/stats/Gop16FeatureFile.h>
 #include <common/stats/YUViewStatsFile.h>
 #include <lib/vcaLib.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <signal.h>
@@ -105,6 +107,27 @@ void printStatus(uint32_t frameNum, unsigned framesToBeAnalyzed, bool printSumma
     fflush(stdout); // needed in windows
 }
 
+std::string resolveGop16FeatureOutputPath(const std::string &configuredPath,
+                                          const std::string &inputFilename)
+{
+    namespace fs = std::filesystem;
+
+    if (configuredPath.empty())
+        return configuredPath;
+
+    std::error_code ec;
+    fs::path outputPath(configuredPath);
+    if (fs::exists(outputPath, ec) && fs::is_directory(outputPath, ec))
+    {
+        auto inputStem = inputFilename == "stdin" ? "stdin" : fs::path(inputFilename).stem().string();
+        if (inputStem.empty())
+            inputStem = "stdin";
+        return (outputPath / fs::path(inputStem + ".log")).string();
+    }
+
+    return configuredPath;
+}
+
 struct CLIOptions
 {
     std::string inputFilename;
@@ -113,9 +136,11 @@ struct CLIOptions
     unsigned framesToBeAnalyzed{};
     unsigned segmentSize{};
     std::string complexityCSVFilename;
+    std::string gop16FeatureCSVFilename;
     std::string segmentFeatureCSVFilename;
     std::string shotCSVFilename;
     std::string yuviewStatsFilename;
+    unsigned intraPeriod{125};
 
     vca_param vcaParam;
     vca_shot_detection_param shotDetectParam;
@@ -253,12 +278,16 @@ std::optional<CLIOptions> parseCLIOptions(int argc, char **argv)
                 options.complexityCSVFilename = optarg;
             else if (name == "segment-size")
                 options.segmentSize = std::stoul(optarg);
+            else if (name == "gop16-feature-csv")
+                options.gop16FeatureCSVFilename = optarg;
             else if (name == "segment-feature-csv") 
                 options.segmentFeatureCSVFilename = optarg;
             else if (name == "shot-csv")
                 options.shotCSVFilename = optarg;
             else if (name == "yuview-stats")
                 options.yuviewStatsFilename = optarg;
+            else if (name == "intra-period")
+                options.intraPeriod = std::stoul(optarg);
             else if (name == "max-epsthresh")
                 options.shotDetectParam.maxEpsilonThresh = std::stod(optarg);
             else if (name == "min-epsthresh")
@@ -315,6 +344,17 @@ bool checkOptions(CLIOptions options)
         vca_log(LogLevel::Error, " Either DCT energy or entropy or edge density calculation should be enabled ");
         return false;
     }
+    if (!options.gop16FeatureCSVFilename.empty() && !options.vcaParam.enableDCTenergy)
+    {
+        vca_log(LogLevel::Error,
+                "GOP16 feature CSV extraction requires DCT energy to stay enabled.");
+        return false;
+    }
+    if (!options.gop16FeatureCSVFilename.empty() && options.intraPeriod == 0)
+    {
+        vca_log(LogLevel::Error, "Intra period must be larger than 0.");
+        return false;
+    }
     return true;
 }
 
@@ -342,8 +382,10 @@ void logOptions(const CLIOptions &options)
     vca_log(LogLevel::Info, "  Segment Size:       "s + std::to_string(options.segmentSize));  
     vca_log(LogLevel::Info, "  Segment Feature csv:"s + options.segmentFeatureCSVFilename);
     vca_log(LogLevel::Info, "  Complexity csv:    "s + options.complexityCSVFilename);
+    vca_log(LogLevel::Info, "  GOP16 feature csv: "s + options.gop16FeatureCSVFilename);
     vca_log(LogLevel::Info, "  Shot csv:          "s + options.shotCSVFilename);
     vca_log(LogLevel::Info, "  YUView stats file: "s + options.yuviewStatsFilename);
+    vca_log(LogLevel::Info, "  Intra period:      "s + std::to_string(options.intraPeriod));
 }
 
 void logResult(const Result &result, const vca_frame *frame, const unsigned resultsCounter)
@@ -578,6 +620,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    options.gop16FeatureCSVFilename =
+        resolveGop16FeatureOutputPath(options.gop16FeatureCSVFilename, options.inputFilename);
+
     logOptions(options);
 
     std::unique_ptr<IInputFile> inputFile;
@@ -660,6 +705,25 @@ int main(int argc, char **argv)
 
     auto frameInfo = inputFile->getFrameInfo();
 
+    std::unique_ptr<Gop16FeatureFile> gop16FeatureFile;
+    if (!options.gop16FeatureCSVFilename.empty())
+    {
+        gop16FeatureFile = std::make_unique<Gop16FeatureFile>(options.gop16FeatureCSVFilename,
+                                                              frameInfo,
+                                                              options.vcaParam.blockSize,
+                                                              options.intraPeriod,
+                                                              options.vcaParam.enableEnergyChroma,
+                                                              options.vcaParam.enableEntropy,
+                                                              options.vcaParam.enableEntropyChroma,
+                                                              options.vcaParam.enableEdgeDensity);
+        if (!gop16FeatureFile->isOpen())
+        {
+            vca_log(LogLevel::Error,
+                    "Error opening GOP16 feature CSV file " + options.gop16FeatureCSVFilename);
+            return 1;
+        }
+    }
+
     vca_log(LogLevel::Debug, "Start main analysis loop");
 
     using framePtr = std::unique_ptr<FrameWithData>;
@@ -670,6 +734,15 @@ int main(int argc, char **argv)
     unsigned pushedFrames   = 0;
     unsigned resultsCounter = 0;
     unsigned skippedFrames  = 0;
+    const auto requestedSkipFrames = options.skipFrames;
+
+    if (gop16FeatureFile && requestedSkipFrames % options.intraPeriod != 0)
+    {
+        vca_log(LogLevel::Warning,
+                "The GOP16 feature CSV assumes the first analyzed frame is an I-frame. "
+                "Because VCA renumbers POC after --skip, use a skip value aligned to the intra "
+                "period to keep the fixed reference mapping valid.");
+    }
 
     int Segment_size = 0;
     int T_fps       = 0;
@@ -790,6 +863,8 @@ int main(int argc, char **argv)
                                            options.vcaParam.enableEdgeDensity);
             if (!options.shotCSVFilename.empty())
                 shotDetectFrames.push_back(result.result);
+            if (gop16FeatureFile)
+                gop16FeatureFile->addFrame(result.result);
 
             auto processedFrame = std::move(activeFrames.front());
             activeFrames.pop();
@@ -848,6 +923,8 @@ int main(int argc, char **argv)
                                        options.vcaParam.enableEdgeDensity);
         if (!options.shotCSVFilename.empty())
             shotDetectFrames.push_back(result.result);
+        if (gop16FeatureFile)
+            gop16FeatureFile->addFrame(result.result);
 
         auto processedFrame = std::move(activeFrames.front());
         activeFrames.pop();
@@ -858,6 +935,8 @@ int main(int argc, char **argv)
     }
 
     vca_analyzer_close(analyzer);
+    if (gop16FeatureFile)
+        gop16FeatureFile->flush();
     printStatus(resultsCounter, pushedFrames, true);
 
     if (!options.shotCSVFilename.empty())
